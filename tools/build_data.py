@@ -207,8 +207,11 @@ def normalize_cover(pic: str) -> str:
         url = "https:" + url
     elif url.startswith("http://"):
         url = "https://" + url[len("http://"):]
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:  # 畸形地址（比如方括号不配对）按不合格处理，封面留空
+        return ""
     if parsed.scheme != "https":
         return ""
     if not any(host == h or host.endswith("." + h) for h in ALLOWED_COVER_HOSTS):

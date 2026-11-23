@@ -1,7 +1,6 @@
 package com.home.kanshijie;
 
 import android.app.Activity;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
@@ -80,8 +79,7 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new AppBridge(this), "BiliPicksApp");
 
-        String extra = getIntent().getStringExtra("url");
-        if (extra != null && allowed(Uri.parse(extra))) startUrl = extra;
+        // 发布版只打开内置页面，不接受外部传入的地址（调试局域网页面请用原版 BiliPicks 应用）
         web.loadUrl(startUrl);
     }
 
@@ -231,7 +229,15 @@ public class MainActivity extends Activity {
             // 播放器：只放行清单里的 BV 号（推荐、连播、aid 形式的链接都拦下）
             if ("player.bilibili.com".equals(host)) {
                 String p = u.getPath();
-                if (p != null && p.indexOf("player.html") >= 0 && !listed(u.getQueryParameter("bvid"))) return blocked(403, "Forbidden");
+                if (p != null && p.indexOf("player.html") >= 0) {
+                    // 页面只会用 bvid 打开播放器；带了 aid / cid / episodeId / seasonId 这类参数时 B 站会优先播它们，一律拦下
+                    for (String k : u.getQueryParameterNames()) {
+                        String lk = k.toLowerCase();
+                        if (lk.equals("aid") || lk.equals("cid") || lk.startsWith("episode") || lk.startsWith("season")
+                                || lk.equals("ep_id") || lk.equals("season_id")) return blocked(403, "Forbidden");
+                    }
+                    if (!listed(u.getQueryParameter("bvid"))) return blocked(403, "Forbidden");
+                }
                 return null;
             }
             // B 站的视频页、个人空间、搜索、短链：在任何框架里都不许打开
@@ -291,12 +297,6 @@ public class MainActivity extends Activity {
         @Override public Bitmap getDefaultVideoPoster() {
             return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         }
-    }
-
-    @Override protected void onNewIntent(Intent i) {
-        super.onNewIntent(i);
-        String extra = i.getStringExtra("url");
-        if (extra != null && allowed(Uri.parse(extra))) { startUrl = extra; offline = false; web.loadUrl(extra); }
     }
 
     @Override protected void onPause() { super.onPause(); web.onPause(); }

@@ -51,10 +51,11 @@
    python3 -m http.server 8765 --directory web
    ```
    打开 `http://127.0.0.1:8765/tv.html`，可用键盘方向键、Enter、Esc 操作。
-2. **电视加载电脑上的调试页**（外壳默认放行 `192.168.*` 和 `10.*`）：
+2. **电视加载电脑上的调试页**：本应用只打开内置页面，不接受外部传入地址。调试时用原版 BiliPicks 应用（`com.minlibuilds.bilipicks`，它放行局域网地址）打开：
    ```bash
-   adb shell am start -n com.home.kanshijie/.MainActivity --es url http://<电脑IP>:8765/tv.html
+   adb shell am start -n com.minlibuilds.bilipicks/.MainActivity --es url http://<电脑IP>:8765/tv.html
    ```
+   注意：调试页和应用用的是不同的地址，观看进度互不相通。
 3. **WebView 远程调试**：
    ```bash
    adb forward tcp:9222 localabstract:$(adb shell cat /proc/net/unix | grep -o 'webview_devtools_remote_[0-9]*' | tail -1)
