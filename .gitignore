@@ -1,0 +1,6 @@
+android/build/
+android/out/
+android/assets/
+*.keystore
+*.apk
+__pycache__/
