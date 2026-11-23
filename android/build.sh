@@ -58,6 +58,7 @@ fi
 
 OUT_APK="$ANDROID_DIR/out/BiliPicks-kanshijie.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KS_PASS" --ks-key-alias "$KEY_ALIAS" --out "$OUT_APK" build/aligned.apk
+"$BT/apksigner" verify --print-certs "$OUT_APK" | head -3   # 签名不对就在这里失败
 rm -f "${OUT_APK}.idsig"
 echo "构建完成：$OUT_APK（$(du -h "$OUT_APK" | cut -f1 | tr -d ' ')）"
 

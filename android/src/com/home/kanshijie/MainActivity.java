@@ -21,8 +21,14 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * BILIBILI看世界 安卓电视外壳：全屏 WebView 打开内置在 APK assets 里的 tv.html 与 data.js。
@@ -69,6 +75,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(false);
         s.setTextZoom(100);                     // 不跟系统字体大小走，电视版自己按屏幕宽度定字号
 
+        loadListIds();
         web.setWebViewClient(new Client(this));
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new AppBridge(this), "BiliPicksApp");
@@ -79,12 +86,43 @@ public class MainActivity extends Activity {
     }
 
     /** 只放行本地虚拟域名 kanshijie.app 和调试时的局域网 http 地址 */
+    static final Pattern LAN_IP = Pattern.compile("^(192\\.168\\.\\d{1,3}\\.\\d{1,3}|10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})$");
+
     static boolean allowed(Uri u) {
         if (u == null) return false;
         String host = u.getHost();
         if (host == null) return false;
-        if (SITE_HOST.equals(host)) return true;
-        return "http".equals(u.getScheme()) && (host.startsWith("192.168.") || host.startsWith("10."));
+        if (SITE_HOST.equals(host)) return "https".equals(u.getScheme());
+        // 只认字面量的局域网 IPv4 地址（调试用），像 10.example.com 这样的域名不放行
+        return "http".equals(u.getScheme()) && LAN_IP.matcher(host).matches();
+    }
+
+    // ---------- 只许播清单里的视频 ----------
+    // 启动时从内置的 data.js 里读出所有 BV 号。播放器框架里换成别的视频（推荐、连播）一律拦下。
+    static final Set<String> LIST_IDS = new HashSet<String>();
+    static final Pattern BVID = Pattern.compile("BV[0-9A-Za-z]{10}");
+
+    void loadListIds() {
+        try {
+            InputStream is = getAssets().open("data.js");
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+            is.close();
+            Matcher m = BVID.matcher(new String(bo.toByteArray(), "UTF-8"));
+            synchronized (LIST_IDS) { LIST_IDS.clear(); while (m.find()) LIST_IDS.add(m.group()); }
+        } catch (IOException e) { /* 读不到就是空集合：所有播放器请求都会被拦，宁可不播也不放开 */ }
+    }
+
+    static boolean listed(String bvid) {
+        if (bvid == null) return false;
+        synchronized (LIST_IDS) { return LIST_IDS.contains(bvid); }
+    }
+
+    static WebResourceResponse blocked(int code, String reason) {
+        return new WebResourceResponse("text/html", "utf-8", code, reason, null,
+                new ByteArrayInputStream(new byte[0]));
     }
 
     // ---------- 遥控器 ----------
@@ -187,11 +225,24 @@ public class MainActivity extends Activity {
         Client(MainActivity a) { this.a = a; }
 
         private WebResourceResponse interceptUri(Uri u) {
-            if (u == null || !SITE_HOST.equals(u.getHost())) return null;
+            if (u == null) return null;
+            String host = u.getHost();
+            if (host == null) return null;
+            // 播放器：只放行清单里的 BV 号（推荐、连播、aid 形式的链接都拦下）
+            if ("player.bilibili.com".equals(host)) {
+                String p = u.getPath();
+                if (p != null && p.indexOf("player.html") >= 0 && !listed(u.getQueryParameter("bvid"))) return blocked(403, "Forbidden");
+                return null;
+            }
+            // B 站的视频页、个人空间、搜索、短链：在任何框架里都不许打开
+            if ("b23.tv".equals(host) || "space.bilibili.com".equals(host) || "search.bilibili.com".equals(host)) return blocked(403, "Forbidden");
+            if (("www.bilibili.com".equals(host) || "m.bilibili.com".equals(host)) && u.getPath() != null
+                    && (u.getPath().startsWith("/video/") || u.getPath().startsWith("/bangumi/"))) return blocked(403, "Forbidden");
+            if (!SITE_HOST.equals(host)) return null;
             String path = u.getPath();
             if (path == null || path.length() == 0 || "/".equals(path)) path = "/tv.html";
             while (path.startsWith("/")) path = path.substring(1);
-            if (path.indexOf("..") >= 0) return null;
+            if (path.indexOf("..") >= 0) return blocked(404, "Not Found");
             String mime = "application/octet-stream";
             if (path.endsWith(".html") || path.endsWith(".htm")) mime = "text/html";
             else if (path.endsWith(".js")) mime = "application/javascript";
@@ -201,7 +252,8 @@ public class MainActivity extends Activity {
                 InputStream is = a.getAssets().open(path);
                 return new WebResourceResponse(mime, "utf-8", is);
             } catch (IOException e) {
-                return null;
+                // 虚拟域名下找不到的路径一律本地 404，绝不回落到真实网络
+                return blocked(404, "Not Found");
             }
         }
 

@@ -209,6 +209,8 @@ def normalize_cover(pic: str) -> str:
         url = "https://" + url[len("http://"):]
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https":
+        return ""
     if not any(host == h or host.endswith("." + h) for h in ALLOWED_COVER_HOSTS):
         return ""
     base = re.sub(r"@[^/]*$", "", url)
@@ -397,6 +399,10 @@ def validate(data: dict, expected_total: int) -> None:
         seen_ids.add(vid)
         for field in required:
             val = v.get(field)
+            if field == "cover" and val == "":
+                # 封面地址不合格时按约定留空：页面会显示空白卡片，不该让整包构建失败
+                print(f"提示：视频 {vid} 没有可用封面，已留空", file=sys.stderr)
+                continue
             if val is None or val == "" or (field == "duration" and val <= 0):
                 errors.append(f"视频 {vid} 缺少或无效必填字段 {field}: {val!r}")
         if "caution" not in v or v["caution"] is None:

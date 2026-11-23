@@ -57,7 +57,8 @@ h1,h2,h3,p{margin:0}
 .big .playbtn{position:absolute;right:1.1rem;top:1.1rem;width:3rem;height:3rem;border-radius:50%;background:rgba(255,255,255,.95);color:#13203a;display:flex;align-items:center;justify-content:center;font-size:1.2rem;padding-left:.2rem}
 .metro-right{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;height:18.3rem}
 .metro-row{display:flex;height:8.6rem}
-.metro-cell{flex:1;min-width:0;height:8.6rem;margin-right:1.1rem}
+/* 每格给定宽度（border-box），不用 flex:1：旧版 Flexbox 会把内边距算进分配，带内边距的关卡格会比「随便看看」那格宽 */
+.metro-cell{flex:none;box-sizing:border-box;width:calc((100% - 4.4rem) / 5);height:8.6rem;margin-right:1.1rem}
 .metro-cell:last-child{margin-right:0}
 .stage{padding:.85rem .9rem;overflow:hidden;background:linear-gradient(150deg,var(--h),var(--h2))}
 .stage .ic{font-size:1.9rem;line-height:1}
