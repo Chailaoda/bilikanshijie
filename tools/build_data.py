@@ -43,7 +43,7 @@ GROUP_RULES = {
     "混子哥": {
         "category": "人文地理",
         "minAge": 7,
-        "caution": "",
+        "caution": "竖屏视频，两边会有黑边。",
     },
     "OK哥": {
         "category": "人文地理",

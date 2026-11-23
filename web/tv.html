@@ -324,7 +324,9 @@ function renderHome() {
 // 封面只在快露出来时才加载（老内核不认识 loading="lazy"）
 var io = 'IntersectionObserver' in window ? new IntersectionObserver(function (es) {
   es.forEach(function (e) {
-    if (!e.isIntersecting) return;
+    // Chrome 58 才有 isIntersecting；电视上的 Chrome 55 只能看 intersectionRatio
+    var hit = typeof e.isIntersecting === 'boolean' ? e.isIntersecting : e.intersectionRatio > 0;
+    if (!hit) return;
     var img = e.target;
     img.src = img.getAttribute('data-src');
     io.unobserve(img);
