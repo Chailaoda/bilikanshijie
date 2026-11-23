@@ -1,16 +1,13 @@
-package com.minlibuilds.bilipicks;
+package com.home.kanshijie;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
-import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -18,31 +15,31 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
-import org.json.JSONObject;
+import java.io.IOException;
+import java.io.InputStream;
 
 /**
- * BiliPicks 电视版的安卓外壳：全屏 WebView 打开网站上的 bili/tv.html。
+ * BILIBILI看世界 安卓电视外壳：全屏 WebView 打开内置在 APK assets 里的 tv.html 与 data.js。
  *
- * 遥控器按键不直接交给网页，而是转成 tvKey('left' / 'ok' / 'back' …) 调页面里的函数：
- * 这样焦点永远不会掉进 B 站播放器的 iframe 里，孩子也点不到播放器里的推荐视频。
- * 页面返回 "exit" 就退出应用，返回 "space" / "seek+" / "seek-" 就往播放器里按一下空格 / → / ←（暂停、快进、快退）。
+ * 通过 shouldInterceptRequest 把 https://kanshijie.app/ 映射到 assets，
+ * 页面拥有稳定的 https 源（localStorage 不会丢，B 站嵌入播放器也能拿到正常的 Referer）。
  *
- * 页面里还能用 BiliPicksApp.versionCode() / versionName() / update()：主页右下角「设置」里的应用更新，见 Updater。
+ * 遥控器按键转成 tvKey('left' / 'ok' / 'back' …) 调页面里的函数：
+ * 焦点不会掉进 B 站播放器的 iframe 里，孩子也点不到播放器里的推荐视频。
  */
 public class MainActivity extends Activity {
-    static final String HOME = "https://minlibuilds.com/bili/tv.html";
-    static final String SITE_HOST = "minlibuilds.com";
+    static final String HOME = "https://kanshijie.app/tv.html";
+    static final String SITE_HOST = "kanshijie.app";
     // 用安卓 UA 时 B 站嵌入播放器会退回 mp4 直链，CDN 返回 403；用电脑 UA 它会走 DASH，能正常播。
-    // 末尾的 BiliPicksTV/版本号（versionCode）让页面知道自己在应用里、应用能做什么（比如 ≥2 能快进）。
+    // 末尾的 BiliPicksTV/版本号（versionCode）让页面知道自己在应用里。
     static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/66.0.3359.158 Safari/537.36 BiliPicksTV/";
-
-    static MainActivity current;  // InstallReceiver 要把安装结果告诉页面
 
     WebView web;
     FrameLayout root;
@@ -51,9 +48,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        current = this;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        // 留着远程调试：电脑上 adb forward 之后能用 Chrome DevTools 看页面（见 README）
+        // 留着远程调试：电脑上 adb forward 之后能用 Chrome DevTools 看页面
         WebView.setWebContentsDebuggingEnabled(true);
 
         root = new FrameLayout(this);
@@ -82,11 +78,12 @@ public class MainActivity extends Activity {
         web.loadUrl(startUrl);
     }
 
-    /** 只在自己的网站里打转；开发时允许局域网地址（adb shell am start … --es url http://192.168.x.x:8765/tv.html） */
+    /** 只放行本地虚拟域名 kanshijie.app 和调试时的局域网 http 地址 */
     static boolean allowed(Uri u) {
+        if (u == null) return false;
         String host = u.getHost();
         if (host == null) return false;
-        if (host.equals(SITE_HOST) || host.endsWith("." + SITE_HOST)) return true;
+        if (SITE_HOST.equals(host)) return true;
         return "http".equals(u.getScheme()) && (host.startsWith("192.168.") || host.startsWith("10."));
     }
 
@@ -115,8 +112,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        // 自己补按给播放器的键，播放器没「吃掉」（比如 B 站播放器处理完方向键不 preventDefault），
-        // 老 WebView 会把它当成没人处理的键再交回 Activity。认出来丢掉，不然快进一下会转好几圈。
+        // 自己补按给播放器的键，播放器没「吃掉」时老 WebView 会再交回 Activity，认出来丢掉
         if (e.getScanCode() == SYNTH_SCAN) return true;
         String name = keyName(e.getKeyCode());
         if (name == null) return super.dispatchKeyEvent(e); // 音量键等交给系统
@@ -140,7 +136,7 @@ public class MainActivity extends Activity {
         KeyResult(MainActivity a, String key, KeyEvent ev) { this.a = a; this.key = key; this.ev = ev; }
         @Override public void onReceiveValue(Object o) {
             String r = String.valueOf(o);
-            boolean noTv = "\"none\"".equals(r) || "null".equals(r); // 不是电视版页面（比如网页版），按普通浏览器处理
+            boolean noTv = "\"none\"".equals(r) || "null".equals(r);
             if ("\"exit\"".equals(r)) {
                 a.finish();
             } else if ("\"space\"".equals(r)) {
@@ -159,10 +155,10 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 页面已经把焦点放到播放器 iframe 上，这里往 WebView 里补按一个键（不经过上面的 dispatchKeyEvent）：
-     * 空格 = 暂停 / 继续，→ / ← = 快进 / 快退 5 秒。这是 B 站播放器自己的键盘快捷键。
+     * 页面已经把焦点放到播放器 iframe 上，这里往 WebView 里补按一个键：
+     * 空格 = 暂停 / 继续，→ / ← = 快进 / 快退 5 秒。
      */
-    static final int SYNTH_SCAN = 0xB1B1; // 补按的键用这个扫描码做记号，见 dispatchKeyEvent
+    static final int SYNTH_SCAN = 0xB1B1;
 
     void pressKey(int code) {
         long t = SystemClock.uptimeMillis();
@@ -170,7 +166,6 @@ public class MainActivity extends Activity {
         web.dispatchKeyEvent(new KeyEvent(t, t + 30, KeyEvent.ACTION_UP, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, SYNTH_SCAN));
     }
 
-    // ---------- 应用内更新 ----------
     int versionCode() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception e) { return 0; }
     }
@@ -179,46 +174,52 @@ public class MainActivity extends Activity {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
     }
 
-    /** 从任意线程把更新进度告诉页面：tvUpdateState(状态, 参数) */
-    void updateState(String state, String arg) {
-        runOnUiThread(new Js(this, "window.tvUpdateState && tvUpdateState(" + JSONObject.quote(state) + "," + JSONObject.quote(arg) + ")"));
-    }
-
-    /** 打开「允许安装未知应用」的设置页；电视上没有这一页就退到「安全」设置 */
-    void openInstallPermissionSettings() {
-        Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
-        try { startActivity(i); return; } catch (ActivityNotFoundException e) { /* 换下一个 */ }
-        try { startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)); } catch (ActivityNotFoundException e) {
-            updateState("error", "这台设备找不到「允许安装未知应用」的设置，只能用 U 盘或 adb 装新版");
-        }
-    }
-
-    static class Js implements Runnable {
-        final MainActivity a; final String code;
-        Js(MainActivity a, String code) { this.a = a; this.code = code; }
-        @Override public void run() { if (a.web != null) a.web.evaluateJavascript(code, null); }
-    }
-
-    /** 给页面用的接口。B 站播放器的 iframe 也能看到它，所以 update() 不收参数：下载地址只从自己网站的 tv-app.json 读 */
     static class AppBridge {
         final MainActivity a;
         AppBridge(MainActivity a) { this.a = a; }
         @JavascriptInterface public int versionCode() { return a.versionCode(); }
         @JavascriptInterface public String versionName() { return a.versionName(); }
-        @JavascriptInterface public void update() {
-            if (Updater.running) return;
-            Updater.running = true;
-            new Thread(new Updater(a), "bilipicks-update").start();
-        }
     }
 
-    // ---------- 网页 ----------
+    // ---------- 网页与本地 assets 映射 ----------
     static class Client extends WebViewClient {
         final MainActivity a;
         Client(MainActivity a) { this.a = a; }
 
+        private WebResourceResponse interceptUri(Uri u) {
+            if (u == null || !SITE_HOST.equals(u.getHost())) return null;
+            String path = u.getPath();
+            if (path == null || path.length() == 0 || "/".equals(path)) path = "/tv.html";
+            while (path.startsWith("/")) path = path.substring(1);
+            if (path.indexOf("..") >= 0) return null;
+            String mime = "application/octet-stream";
+            if (path.endsWith(".html") || path.endsWith(".htm")) mime = "text/html";
+            else if (path.endsWith(".js")) mime = "application/javascript";
+            else if (path.endsWith(".css")) mime = "text/css";
+            else if (path.endsWith(".json")) mime = "application/json";
+            try {
+                InputStream is = a.getAssets().open(path);
+                return new WebResourceResponse(mime, "utf-8", is);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+            WebResourceResponse res = interceptUri(req.getUrl());
+            if (res != null) return res;
+            return super.shouldInterceptRequest(v, req);
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override public WebResourceResponse shouldInterceptRequest(WebView v, String url) {
+            WebResourceResponse res = interceptUri(url == null ? null : Uri.parse(url));
+            if (res != null) return res;
+            return super.shouldInterceptRequest(v, url);
+        }
+
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-            // 播放器里的「去 B 站看」「相关推荐」之类都拦下，不离开 BiliPicks
+            // 播放器里的「去 B 站看」「相关推荐」之类都拦下，不离开应用
             return req.isForMainFrame() && !allowed(req.getUrl());
         }
 
@@ -228,7 +229,7 @@ public class MainActivity extends Activity {
             String html = "<html><body style='margin:0;background:#0b1220;color:#c3cede;font:28px sans-serif;"
                     + "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh'>"
                     + "<b style='font-size:40px;color:#fff;margin-bottom:20px'>连不上网</b>"
-                    + "检查一下投影仪的网络，然后按 OK 重试</body></html>";
+                    + "连不上网，检查一下电视的网络，然后按 OK 重试</body></html>";
             v.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
         }
     }
@@ -249,7 +250,6 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); web.onPause(); }
     @Override protected void onResume() { super.onResume(); web.onResume(); }
     @Override protected void onDestroy() {
-        if (current == this) current = null;
         root.removeView(web);
         web.destroy();
         web = null;

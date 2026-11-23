@@ -1,0 +1,61 @@
+name: Build Android TV APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK build-tools 34.0.0 and platform 34
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ]; then
+            echo "ANDROID_HOME is not set" >&2
+            exit 1
+          fi
+          NEED=()
+          [ -d "$SDK/build-tools/34.0.0" ] || NEED+=("build-tools;34.0.0")
+          [ -d "$SDK/platforms/android-34" ] || NEED+=("platforms;android-34")
+          if [ "${#NEED[@]}" -gt 0 ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "${NEED[@]}"
+          fi
+
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_FILE_BASE64: ${{ secrets.KEYSTORE_FILE_BASE64 }}
+          KS_PASS: ${{ secrets.KS_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_FILE_BASE64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "缺少签名 secrets：请在仓库 Settings -> Secrets and variables -> Actions 中配置 KEYSTORE_FILE_BASE64、KS_PASS、KEY_ALIAS。" >&2
+            echo "为保证每次签名一致（电视可覆盖安装、不丢进度），CI 不会自动生成临时钥匙。" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_FILE_BASE64" | base64 --decode > "${{ runner.temp }}/release.keystore"
+
+      - name: Build APK
+        env:
+          KEYSTORE: ${{ runner.temp }}/release.keystore
+          KS_PASS: ${{ secrets.KS_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: bash android/build.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BiliPicks-kanshijie-apk
+          path: android/out/BiliPicks-kanshijie.apk
+          if-no-files-found: error
