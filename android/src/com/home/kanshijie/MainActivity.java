@@ -27,8 +27,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -56,6 +54,8 @@ public class MainActivity extends Activity {
     FrameLayout root;
     HdPlayback hd;
     String hdRequest;
+    String resumeFallback;
+    boolean foreground;
     final AtomicBoolean hdSyncPosted = new AtomicBoolean();
     final AtomicBoolean hdSyncDirty = new AtomicBoolean();
     String startUrl = HOME;
@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
                 JSONObject video = videos.getJSONObject(i);
                 String bvid = video.getString("id");
                 int page = video.optInt("page", 1);
-                if (BVID.matcher(bvid).matches() && page > 0) parts.add(bvid + ":" + page);
+                if (BVID.matcher(bvid).matches() && page > 0) parts.add(EmbedQuery.catalogKey(bvid, page));
             }
         } catch (IOException | JSONException e) { parts.clear(); }
         synchronized (LIST_PARTS) { LIST_PARTS.clear(); LIST_PARTS.addAll(parts); }
@@ -134,7 +134,7 @@ public class MainActivity extends Activity {
 
     static boolean listed(String bvid, int page) {
         if (bvid == null || !BVID.matcher(bvid).matches() || page < 1) return false;
-        synchronized (LIST_PARTS) { return LIST_PARTS.contains(bvid + ":" + page); }
+        synchronized (LIST_PARTS) { return LIST_PARTS.contains(EmbedQuery.catalogKey(bvid, page)); }
     }
 
     static WebResourceResponse blocked(int code, String reason) {
@@ -299,7 +299,10 @@ public class MainActivity extends Activity {
         @Override public void onProgress(String request, long positionMs, long durationMs, boolean ended) {
             send(request, "hdProgress", "," + positionMs + "," + durationMs + "," + ended);
         }
-        @Override public void onFallback(String request) { send(request, "hdFallback", ""); }
+        @Override public void onFallback(String request) {
+            if (a.foreground) send(request, "hdFallback", "");
+            else a.resumeFallback = request;
+        }
     }
 
     // ---------- 网页与本地 assets 映射 ----------
@@ -315,17 +318,13 @@ public class MainActivity extends Activity {
             if ("player.bilibili.com".equals(host)) {
                 String p = u.getPath();
                 if (p != null && p.indexOf("player.html") >= 0) {
-                    // 页面只会用 bvid 打开播放器；带了 aid / cid / episodeId / seasonId 这类参数时 B 站会优先播它们，一律拦下
-                    for (String k : u.getQueryParameterNames()) {
-                        String lk = k.toLowerCase(Locale.ROOT);
-                        if (lk.equals("aid") || lk.equals("cid") || lk.equals("page") || lk.startsWith("episode") || lk.startsWith("season")
-                                || lk.equals("ep_id") || lk.equals("season_id")) return blocked(403, "Forbidden");
+                    String key = EmbedQuery.catalogKey(u.getEncodedQuery());
+                    synchronized (LIST_PARTS) {
+                        if (!"https".equals(u.getScheme()) || u.getEncodedFragment() != null
+                                || key == null || !LIST_PARTS.contains(key)) {
+                            return blocked(403, "Forbidden");
+                        }
                     }
-                    List<String> ids = u.getQueryParameters("bvid"), parts = u.getQueryParameters("p");
-                    if (ids.size() != 1 || parts.size() > 1) return blocked(403, "Forbidden");
-                    try {
-                        if (!listed(ids.get(0), parts.isEmpty() ? 1 : Integer.parseInt(parts.get(0)))) return blocked(403, "Forbidden");
-                    } catch (NumberFormatException e) { return blocked(403, "Forbidden"); }
                 }
                 return null;
             }
@@ -388,8 +387,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() { super.onPause(); hd.onPause(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); web.onResume(); hd.onResume(); }
+    @Override protected void onPause() {
+        super.onPause();
+        foreground = false;
+        hd.onPause();
+        web.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        foreground = true;
+        web.onResume();
+        hd.onResume();
+        if (resumeFallback != null) {
+            String request = resumeFallback;
+            resumeFallback = null;
+            new HdEvents(this).onFallback(request);
+        }
+    }
     @Override protected void onDestroy() {
         hd.close();
         root.removeView(web);
