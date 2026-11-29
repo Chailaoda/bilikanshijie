@@ -34,7 +34,7 @@ done
 python3 "$ROOT_DIR/tools/build_data.py"
 
 # 2. 复制页面与数据到临时构建目录的 assets
-rm -rf build && mkdir -p build/classes build/dex build/assets out
+rm -rf build && mkdir -p build/classes build/dex build/assets build/test out
 cp "$ROOT_DIR/web/tv.html" "$ROOT_DIR/web/data.js" build/assets/
 
 # 3. 编译资源并打包 assets
@@ -43,6 +43,8 @@ cp "$ROOT_DIR/web/tv.html" "$ROOT_DIR/web/data.js" build/assets/
 
 # 4. 编译 Java（仅编译新包 com.home.kanshijie）
 javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$JAR" -d build/classes $(find src/com/home/kanshijie -name '*.java')
+javac -cp build/classes -d build/test test/com/home/kanshijie/EmbedQueryTest.java
+java -cp build/classes:build/test com.home.kanshijie.EmbedQueryTest
 (cd build/classes && jar cf ../classes.jar .)
 "$BT/d8" --release --min-api 21 --lib "$JAR" --output build/dex build/classes.jar
 (cd build/dex && zip -q ../unsigned.apk classes.dex)

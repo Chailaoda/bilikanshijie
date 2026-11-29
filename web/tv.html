@@ -102,6 +102,8 @@ h1,h2,h3,p{margin:0}
 /* ---------- 播放 ---------- */
 .player{position:fixed;top:0;left:0;right:0;bottom:0;background:#000;z-index:20}
 .player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}
+html.native-video,html.native-video body,html.native-video .player{background:transparent}
+.native-video body>.bg,.native-video body>.top,.native-video body>.home,.native-video body>.msg{visibility:hidden}
 .ov{position:absolute;left:0;right:0;z-index:2;transition:opacity .35s, transform .35s;pointer-events:none}
 .ov.top-ov{top:0;padding:2.2rem 3.5rem 4rem;background:linear-gradient(rgba(0,0,0,.85),rgba(0,0,0,0))}
 .ov.bot-ov{bottom:0;padding:4rem 3.5rem 2rem;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.85));display:flex;align-items:center}
@@ -435,6 +437,7 @@ var lastBack = 0;
 // ---------- 播放 ----------
 var P = null;  // {list, idx, name, path, elapsed, paused, marked}
 var mountTimer, secTimer, quietTimer;
+var hdSequence = 0;
 
 // pathIdx：从「第 N 关」那一排点进来时，换成整条路线里的位置，这样 ◀ ▶ 能跨关
 function play(list, idx, name, isPath, pathIdx) {
@@ -448,6 +451,7 @@ function play(list, idx, name, isPath, pathIdx) {
 }
 function showVideo(delay) {
   var v = P.list[P.idx], st = stageOf(v), pi = pathInfo[v.id];
+  clearHdRequest();
   P.elapsed = 0; P.paused = false; P.marked = false;
   $('#player').classList.remove('is-paused');
   var pill = $('#p-pill');
@@ -463,30 +467,76 @@ function showVideo(delay) {
   if (old) old.remove();
   clearTimeout(mountTimer);
   mountTimer = setTimeout(function () {
-    var f = document.createElement('iframe');
-    f.allow = 'autoplay; fullscreen; encrypted-media';
-    f.setAttribute('allowfullscreen', '');
-    f.tabIndex = -1;
-    f.src = embedUrl(v);
-    box.insertBefore(f, box.firstChild);
+    if (IN_APP && APP && APP.playbackChanged && !isSeries(v)) {
+      P.hd = {id: String(++hdSequence), ready: false, position: 0, duration: 0, ended: false};
+      APP.playbackChanged();
+    } else {
+      mountEmbed(v);
+    }
   }, delay || 0);
 }
+function mountEmbed(v, position) {
+  var f = document.createElement('iframe'), box = $('#player');
+  f.allow = 'autoplay; fullscreen; encrypted-media';
+  f.setAttribute('allowfullscreen', '');
+  f.tabIndex = -1;
+  f.src = embedUrl(v).replace('&autoplay=1', P.paused ? '&autoplay=0' : '&autoplay=1') + (position > 0 ? '&t=' + position : '');
+  box.insertBefore(f, box.firstChild);
+}
+function clearHdRequest() {
+  document.documentElement.classList.remove('native-video');
+  if (!P.hd) return;
+  P.hd = null;
+  APP.playbackChanged();
+}
+window.hdRequest = function () {
+  if (!P || !P.hd) return null;
+  var v = P.list[P.idx];
+  return {id: P.hd.id, bvid: v.id, page: Number(v.page) || 1, paused: P.paused};
+};
+window.hdReady = function (id, width, height) {
+  if (!P || !P.hd || P.hd.id !== id) return;
+  P.hd.ready = true;
+  P.hd.width = width;
+  P.hd.height = height;
+  $('#p-pos').textContent = (P.idx + 1) + ' / ' + P.list.length + ' · 720P';
+  document.documentElement.classList.add('native-video');
+};
+window.hdProgress = function (id, position, duration, ended) {
+  if (!P || !P.hd || P.hd.id !== id) return;
+  P.hd.position = position;
+  P.hd.duration = duration;
+  P.hd.ended = ended;
+};
+window.hdFallback = function (id) {
+  if (!P || !P.hd || P.hd.id !== id) return;
+  var position = Math.floor(P.hd.position / 1000);
+  clearHdRequest();
+  P.elapsed = position;
+  $('#p-pos').textContent = (P.idx + 1) + ' / ' + P.list.length;
+  mountEmbed(P.list[P.idx], position);
+};
 function stopPlayer() {
   clearTimeout(mountTimer); clearInterval(secTimer); clearTimeout(quietTimer);
+  clearHdRequest();
   var f = $('#player iframe');
   if (f) f.remove();
   $('#player').hidden = true;
   P = null;
 }
-// 播放器在 B 站的 iframe 里，看不到真实进度，只能按时间估：
-// 看了七成就记为看完；放够时长（再多等 8 秒）就自动下一条——成长路线到一关结尾就停，不连着刷下一关
+// 原生播放用实际进度，外链播放器用计时估算。成长路线到一关结尾就停。
 function secTick() {
   if (!P || P.paused || document.hidden) return;
-  var v = P.list[P.idx];
-  P.elapsed++;
-  if (!v.duration) return;
-  if (!P.marked && !isDone(v.id) && P.elapsed >= v.duration * 0.7) { P.marked = true; setDone(v.id, true); toast('✓ 记为看完了'); }
-  if (isSeries(v) || P.elapsed < v.duration + 8) return;
+  var v = P.list[P.idx], duration = v.duration;
+  if (P.hd) {
+    if (!P.hd.ready) return;
+    P.elapsed = P.hd.position / 1000;
+    duration = P.hd.duration / 1000;
+  } else {
+    P.elapsed++;
+  }
+  if (duration > 0 && !P.marked && !isDone(v.id) && P.elapsed >= duration * 0.7) { P.marked = true; setDone(v.id, true); toast('✓ 记为看完了'); }
+  if (isSeries(v) || (P.hd ? !P.hd.ended : !duration || P.elapsed < duration + 8)) return;
   var nx = P.list[P.idx + 1];
   if (!nx) { P.paused = true; toast('这个列表看完了，按返回回首页', 6000); return; }
   if (P.path && stageOf(nx) !== stageOf(v)) {
@@ -571,6 +621,7 @@ function playerKey(k) {
     P.paused = !P.paused;
     $('#player').classList.toggle('is-paused', P.paused);
     wake();
+    if (P.hd) return P.paused ? 'hd-pause' : 'hd-resume';
     // 应用里由安卓那边往播放器里按一下空格；普通浏览器里做不到（跨域 iframe），只能提示
     if (IN_APP) { var f = $('#player iframe'); if (f) f.focus(); return 'space'; }
     toast('请用播放器自己的按钮暂停');
@@ -588,13 +639,15 @@ function playerKey(k) {
 // 快进 / 快退：焦点给播放器 iframe，让应用往里补按一下方向键（B 站播放器一下 5 秒）。
 var seekAcc = 0, seekTimer;
 function seek(dir) {
-  if (!$('#player iframe')) return;
+  var frame = $('#player iframe');
+  if (P.hd ? !P.hd.ready : !frame) return;
   seekAcc += dir * SEEK_STEP;
   clearTimeout(seekTimer);
   seekTimer = setTimeout(function () { seekAcc = 0; }, 1500);
-  P.elapsed = Math.max(0, P.elapsed + dir * SEEK_STEP);
   toast((seekAcc >= 0 ? '⏩ 快进 ' : '⏪ 快退 ') + Math.abs(seekAcc) + ' 秒', 1200);
-  $('#player iframe').focus();
+  if (P.hd) return dir > 0 ? 'hd-seek+' : 'hd-seek-';
+  P.elapsed = Math.max(0, P.elapsed + dir * SEEK_STEP);
+  frame.focus();
   return dir > 0 ? 'seek+' : 'seek-';
 }
 function showInfoOnly() {

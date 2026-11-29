@@ -2,6 +2,7 @@ package com.home.kanshijie;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -26,8 +27,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.regex.Matcher;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * BILIBILI看世界 安卓电视外壳：全屏 WebView 打开内置在 APK assets 里的 tv.html 与 data.js。
@@ -48,6 +52,12 @@ public class MainActivity extends Activity {
 
     WebView web;
     FrameLayout root;
+    HdPlayback hd;
+    String hdRequest;
+    String resumeFallback;
+    boolean foreground;
+    final AtomicBoolean hdSyncPosted = new AtomicBoolean();
+    final AtomicBoolean hdSyncDirty = new AtomicBoolean();
     String startUrl = HOME;
     boolean offline;
 
@@ -60,7 +70,7 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0B1220);
         web = new WebView(this);
-        web.setBackgroundColor(0xFF0B1220);
+        web.setBackgroundColor(Color.TRANSPARENT);
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         web.requestFocus(); // 按键在 dispatchKeyEvent 里就截下转给页面了；WebView 要有焦点，补的空格才进得去
@@ -78,6 +88,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Client(this));
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new AppBridge(this), "BiliPicksApp");
+        hd = new HdPlayback(this, root, new HdEvents(this));
 
         // 发布版只打开内置页面，不接受外部传入的地址（调试局域网页面请用原版 BiliPicks 应用）
         web.loadUrl(startUrl);
@@ -97,25 +108,33 @@ public class MainActivity extends Activity {
 
     // ---------- 只许播清单里的视频 ----------
     // 启动时从内置的 data.js 里读出所有 BV 号。播放器框架里换成别的视频（推荐、连播）一律拦下。
-    static final Set<String> LIST_IDS = new HashSet<String>();
+    static final Set<String> LIST_PARTS = new HashSet<String>();
     static final Pattern BVID = Pattern.compile("BV[0-9A-Za-z]{10}");
 
     void loadListIds() {
-        try {
-            InputStream is = getAssets().open("data.js");
+        Set<String> parts = new HashSet<String>();
+        try (InputStream is = getAssets().open("data.js")) {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
-            is.close();
-            Matcher m = BVID.matcher(new String(bo.toByteArray(), "UTF-8"));
-            synchronized (LIST_IDS) { LIST_IDS.clear(); while (m.find()) LIST_IDS.add(m.group()); }
-        } catch (IOException e) { /* 读不到就是空集合：所有播放器请求都会被拦，宁可不播也不放开 */ }
+            String data = new String(bo.toByteArray(), "UTF-8");
+            int start = data.indexOf('{'), end = data.lastIndexOf('}');
+            if (start < 0 || end < start) throw new JSONException("缺少节目单");
+            JSONArray videos = new JSONObject(data.substring(start, end + 1)).getJSONArray("videos");
+            for (int i = 0; i < videos.length(); i++) {
+                JSONObject video = videos.getJSONObject(i);
+                String bvid = video.getString("id");
+                int page = video.optInt("page", 1);
+                if (BVID.matcher(bvid).matches() && page > 0) parts.add(EmbedQuery.catalogKey(bvid, page));
+            }
+        } catch (IOException | JSONException e) { parts.clear(); }
+        synchronized (LIST_PARTS) { LIST_PARTS.clear(); LIST_PARTS.addAll(parts); }
     }
 
-    static boolean listed(String bvid) {
-        if (bvid == null) return false;
-        synchronized (LIST_IDS) { return LIST_IDS.contains(bvid); }
+    static boolean listed(String bvid, int page) {
+        if (bvid == null || !BVID.matcher(bvid).matches() || page < 1) return false;
+        synchronized (LIST_PARTS) { return LIST_PARTS.contains(EmbedQuery.catalogKey(bvid, page)); }
     }
 
     static WebResourceResponse blocked(int code, String reason) {
@@ -175,6 +194,10 @@ public class MainActivity extends Activity {
             boolean noTv = "\"none\"".equals(r) || "null".equals(r);
             if ("\"exit\"".equals(r)) {
                 a.finish();
+            } else if ("\"hd-pause\"".equals(r) || "\"hd-resume\"".equals(r)) {
+                a.hd.setPaused("\"hd-pause\"".equals(r));
+            } else if ("\"hd-seek+\"".equals(r) || "\"hd-seek-\"".equals(r)) {
+                a.hd.seekBy("\"hd-seek+\"".equals(r) ? 5000 : -5000);
             } else if ("\"space\"".equals(r)) {
                 a.pressKey(KeyEvent.KEYCODE_SPACE);
             } else if ("\"seek+\"".equals(r)) {
@@ -215,6 +238,71 @@ public class MainActivity extends Activity {
         AppBridge(MainActivity a) { this.a = a; }
         @JavascriptInterface public int versionCode() { return a.versionCode(); }
         @JavascriptInterface public String versionName() { return a.versionName(); }
+        // 外链 iframe 也能发信号，播放参数只由应用从内置首页读取。
+        @JavascriptInterface public void playbackChanged() { a.syncHd(); }
+    }
+
+    void syncHd() {
+        hdSyncDirty.set(true);
+        if (hdSyncPosted.compareAndSet(false, true)) runOnUiThread(new HdSync(this));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static final class HdSync implements Runnable, ValueCallback {
+        final MainActivity a;
+        HdSync(MainActivity a) { this.a = a; }
+        @Override public void run() {
+            a.hdSyncDirty.set(false);
+            if (!a.onHomePage()) { finish(); return; }
+            a.web.evaluateJavascript("window.hdRequest ? hdRequest() : null", this);
+        }
+        @Override public void onReceiveValue(Object result) {
+            String value = String.valueOf(result);
+            try {
+                if (!a.onHomePage() || a.hdSyncDirty.get()) return;
+                if ("null".equals(value)) {
+                    a.hdRequest = null;
+                    a.hd.stop();
+                    return;
+                }
+                JSONObject request = new JSONObject(value);
+                String id = request.getString("id");
+                String bvid = request.getString("bvid");
+                int page = request.getInt("page");
+                if (!id.matches("[1-9][0-9]{0,15}") || id.equals(a.hdRequest)) return;
+                a.hdRequest = id;
+                if (listed(bvid, page)) a.hd.start(id, bvid, page, request.getBoolean("paused"));
+                else {
+                    a.hd.stop();
+                    new HdEvents(a).onFallback(id);
+                }
+            } catch (JSONException e) { a.hdRequest = null; a.hd.stop(); }
+            finally { finish(); }
+        }
+        void finish() {
+            a.hdSyncPosted.set(false);
+            if (a.hdSyncDirty.get()) a.syncHd();
+        }
+    }
+
+    boolean onHomePage() { return web != null && HOME.equals(web.getUrl()); }
+
+    static final class HdEvents implements HdPlayback.Listener {
+        final MainActivity a;
+        HdEvents(MainActivity a) { this.a = a; }
+        void send(String request, String function, String args) {
+            if (request.equals(a.hdRequest) && a.onHomePage()) {
+                a.web.evaluateJavascript(function + "(" + JSONObject.quote(request) + args + ")", null);
+            }
+        }
+        @Override public void onReady(String request, int width, int height) { send(request, "hdReady", "," + width + "," + height); }
+        @Override public void onProgress(String request, long positionMs, long durationMs, boolean ended) {
+            send(request, "hdProgress", "," + positionMs + "," + durationMs + "," + ended);
+        }
+        @Override public void onFallback(String request) {
+            if (a.foreground) send(request, "hdFallback", "");
+            else a.resumeFallback = request;
+        }
     }
 
     // ---------- 网页与本地 assets 映射 ----------
@@ -230,13 +318,13 @@ public class MainActivity extends Activity {
             if ("player.bilibili.com".equals(host)) {
                 String p = u.getPath();
                 if (p != null && p.indexOf("player.html") >= 0) {
-                    // 页面只会用 bvid 打开播放器；带了 aid / cid / episodeId / seasonId 这类参数时 B 站会优先播它们，一律拦下
-                    for (String k : u.getQueryParameterNames()) {
-                        String lk = k.toLowerCase();
-                        if (lk.equals("aid") || lk.equals("cid") || lk.startsWith("episode") || lk.startsWith("season")
-                                || lk.equals("ep_id") || lk.equals("season_id")) return blocked(403, "Forbidden");
+                    String key = EmbedQuery.catalogKey(u.getEncodedQuery());
+                    synchronized (LIST_PARTS) {
+                        if (!"https".equals(u.getScheme()) || u.getEncodedFragment() != null
+                                || key == null || !LIST_PARTS.contains(key)) {
+                            return blocked(403, "Forbidden");
+                        }
                     }
-                    if (!listed(u.getQueryParameter("bvid"))) return blocked(403, "Forbidden");
                 }
                 return null;
             }
@@ -299,9 +387,25 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() { super.onPause(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); web.onResume(); }
+    @Override protected void onPause() {
+        super.onPause();
+        foreground = false;
+        hd.onPause();
+        web.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        foreground = true;
+        web.onResume();
+        hd.onResume();
+        if (resumeFallback != null) {
+            String request = resumeFallback;
+            resumeFallback = null;
+            new HdEvents(this).onFallback(request);
+        }
+    }
     @Override protected void onDestroy() {
+        hd.close();
         root.removeView(web);
         web.destroy();
         web = null;
